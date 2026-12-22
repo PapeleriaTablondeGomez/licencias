@@ -9,22 +9,26 @@
   header { background:#4a148c; color:#fff; padding:16px 20px; }
   header h1 { margin:0; font-size:1.25rem; }
   header p { margin:6px 0 0; opacity:.9; }
-  main { max-width:980px; margin:0 auto; padding:16px; }
+  main { max-width:1100px; margin:0 auto; padding:16px; }
   form, .lista { background:#fff; border-radius:14px; padding:14px; }
   label { display:block; font-size:.8rem; font-weight:700; margin:8px 0 4px; }
   input, select { width:100%; box-sizing:border-box; padding:9px 10px; border:1px solid #d9cfe8; border-radius:8px; font-size:1rem; }
   .grid { display:grid; grid-template-columns:1.2fr .8fr .7fr 1fr; gap:10px; }
-  button { border:0; border-radius:8px; padding:9px 12px; font-weight:700; cursor:pointer; }
+  button { border:0; border-radius:8px; padding:8px 10px; font-weight:700; cursor:pointer; margin:2px; }
   .pri { background:#4a148c; color:#fff; }
+  .sec { background:#efe6f7; color:#4a148c; }
+  .mal { background:#fdecea; color:#b71c1c; }
   table { width:100%; border-collapse:collapse; margin-top:8px; }
   th, td { text-align:left; padding:8px 6px; border-bottom:1px solid #eee; vertical-align:top; font-size:.92rem; }
   .ok { color:#2e7d32; font-weight:800; } .poco { color:#e65100; font-weight:800; } .no { color:#b71c1c; font-weight:800; }
   .aviso { background:#fff8e1; border-radius:10px; padding:10px 12px; margin:12px 0; }
+  .detalle { color:#4a3b63; font-size:.82rem; margin-top:4px; word-break:break-word; }
+  .alerta { color:#b71c1c; font-weight:700; }
   @media (max-width:800px) { .grid { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
-<header><h1>Licencias para vender</h1><p>Las licencias se guardan en el servidor de internet. Esta página solo las crea y las muestra.</p></header>
+<header><h1>Licencias para vender</h1><p>Aquí creas, terminas y revisas cada licencia. La caja se vuelve a comprobar cuando tiene internet.</p></header>
 <main>
   <form id="f">
     <div class="grid">
@@ -37,10 +41,10 @@
     <input id="hwid" placeholder="Si lo dejas vacío, se amarra al primer equipo que la active">
     <p><button class="pri" type="submit">Crear licencia</button> <span id="msg"></span></p>
   </form>
-  <p class="aviso">La fecha de vencimiento es la que apaga la caja. Quitar una fila de aquí no la apaga si el cliente ya la activó.</p>
+  <p class="aviso">Terminar apaga las ventas en la próxima vez que esa caja entre a internet. Si no se conecta, puede seguir hasta 7 días. Borrar quita la fila y también la rechaza en esa comprobación.</p>
   <section class="lista">
-    <label>Buscar</label><input id="busca" placeholder="Cliente, clave o teléfono">
-    <table><thead><tr><th>Cliente</th><th>Plan</th><th>Vence</th><th>Le queda</th><th>Clave</th><th></th></tr></thead><tbody id="cuerpo"></tbody></table>
+    <label>Buscar</label><input id="busca" placeholder="Cliente, clave, teléfono o IP">
+    <table><thead><tr><th>Cliente</th><th>Plan</th><th>Vence</th><th>Le queda</th><th>Clave</th><th>Última comprobación</th><th></th></tr></thead><tbody id="cuerpo"></tbody></table>
   </section>
 </main>
 <script>
@@ -53,6 +57,7 @@ if (!claveAdmin) {
 const cuerpo = document.getElementById("cuerpo");
 let filas = [];
 function diasDe(f) {
+  if (f.estado === "suspended") return { texto: "Terminada", clase: "no" };
   if (!f.exp) return { texto: "Vitalicia", clase: "ok" };
   const n = Math.ceil((f.exp * 1000 - Date.now()) / 86400000);
   if (n < 0) return { texto: "Vencida", clase: "no" };
@@ -60,39 +65,92 @@ function diasDe(f) {
   return { texto: n + " días", clase: "ok" };
 }
 function planTxt(p) { return p === "monthly" ? "Mensual" : (p === "lifetime" ? "Vitalicia" : (p === "custom" ? "Por días" : "Anual")); }
+function cuando(iso) {
+  if (!iso) return "Todavía no se ha comprobado";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "Todavía no se ha comprobado";
+  return d.toLocaleString("es-CO");
+}
+function resultadoTxt(r) {
+  return ({ ok: "Correcta", activada: "Se amarró al equipo", suspendida: "Estaba terminada", vencida: "Estaba vencida", otro_equipo: "Intentó otro equipo" })[r] || (r || "Sin dato");
+}
 async function api(ruta, opts) {
   const res = await fetch(base + ruta, Object.assign({ headers: { "content-type": "application/json", "x-admin-clave": claveAdmin } }, opts || {}));
   const data = await res.json().catch(() => null);
   if (res.status === 401) { sessionStorage.removeItem("licenciaAdminClave"); alert("Contraseña incorrecta. Recarga e inténtalo."); }
   return { res, data };
 }
+function boton(texto, clase, fn) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = clase;
+  b.textContent = texto;
+  b.addEventListener("click", fn);
+  return b;
+}
 function pintar() {
   const q = document.getElementById("busca").value.trim().toLowerCase();
-  const lista = filas.filter(f => !q || (f.cliente + " " + f.clave + " " + (f.telefono || "")).toLowerCase().includes(q));
+  const lista = filas.filter(f => !q || (f.cliente + " " + f.clave + " " + (f.telefono || "") + " " + (f.ultima_ip || "")).toLowerCase().includes(q));
   cuerpo.innerHTML = "";
-  if (!lista.length) { cuerpo.innerHTML = "<tr><td colspan='6'>Todavía no hay licencias.</td></tr>"; return; }
+  if (!lista.length) { cuerpo.innerHTML = "<tr><td colspan='7'>Todavía no hay licencias.</td></tr>"; return; }
   lista.forEach(f => {
     const d = diasDe(f);
     const tr = document.createElement("tr");
-    tr.innerHTML = "<td><strong></strong><div></div></td><td></td><td></td><td></td><td></td><td></td>";
-    tr.children[0].querySelector("strong").textContent = f.cliente || "";
-    tr.children[0].querySelector("div").textContent = f.telefono || "";
+    tr.innerHTML = "<td><strong></strong><div class='tel'></div><div class='detalle equipo'></div></td><td></td><td></td><td></td><td></td><td><div class='cuando'></div><div class='detalle ip'></div><div class='detalle res'></div><div class='detalle alerta'></div></td><td class='acciones'></td>";
+    tr.querySelector("strong").textContent = f.cliente || "";
+    tr.querySelector(".tel").textContent = f.telefono || "";
+    tr.querySelector(".equipo").textContent = (f.hwid && f.hwid !== "*" ? "Equipo " + f.hwid.slice(0, 12) + "… " : "Sin equipo amarrado. ") + (f.ultimo_equipo || "");
     tr.children[1].textContent = planTxt(f.plan);
     tr.children[2].textContent = f.exp ? new Date(f.exp * 1000).toLocaleDateString("es-CO") : "No vence";
     tr.children[3].textContent = d.texto;
     tr.children[3].className = d.clase;
     tr.children[4].textContent = f.clave;
-    const b = document.createElement("button");
-    b.className = "pri"; b.type = "button"; b.textContent = "Copiar para el cliente";
-    b.addEventListener("click", async () => { try { await navigator.clipboard.writeText(f.token); b.textContent = "Copiado"; } catch (e) { prompt("Copia esto:", f.token); } });
-    tr.children[5].appendChild(b);
+    tr.querySelector(".cuando").textContent = cuando(f.ultima_comprobacion);
+    tr.querySelector(".ip").textContent = f.ultima_ip ? ("IP " + f.ultima_ip + (f.comprobaciones ? " · " + f.comprobaciones + " comprobaciones" : "")) : "";
+    tr.querySelector(".res").textContent = f.ultimo_resultado ? resultadoTxt(f.ultimo_resultado) : "";
+    const alerta = tr.querySelector(".alerta");
+    alerta.textContent = f.alerta || "";
+    if (f.alerta) alerta.className = "detalle alerta";
+    const acc = tr.querySelector(".acciones");
+    acc.appendChild(boton("Copiar para el cliente", "pri", async () => {
+      try { await navigator.clipboard.writeText(f.token); acc.querySelector("button").textContent = "Copiado"; }
+      catch (e) { prompt("Copia esto:", f.token); }
+    }));
+    if (f.estado === "suspended") {
+      acc.appendChild(boton("Reactivar", "sec", async () => {
+        if (!confirm("¿Reactivar esta licencia?")) return;
+        const { res, data } = await api("/estado", { method: "POST", body: JSON.stringify({ clave: f.clave, estado: "active" }) });
+        if (!res.ok) alert((data && data.error) || "No se pudo reactivar.");
+        await cargar();
+      }));
+    } else {
+      acc.appendChild(boton("Terminar", "mal", async () => {
+        if (!confirm("¿Terminar esta licencia? La caja dejará de vender cuando se conecte a internet.")) return;
+        const { res, data } = await api("/estado", { method: "POST", body: JSON.stringify({ clave: f.clave, estado: "suspended" }) });
+        if (!res.ok) alert((data && data.error) || "No se pudo terminar.");
+        await cargar();
+      }));
+    }
+    acc.appendChild(boton("Liberar equipo", "sec", async () => {
+      if (!confirm("¿Liberar el equipo? La próxima caja que active esta clave quedará amarrada.")) return;
+      const { res, data } = await api("/liberar", { method: "POST", body: JSON.stringify({ clave: f.clave }) });
+      if (!res.ok) alert((data && data.error) || "No se pudo liberar.");
+      await cargar();
+    }));
+    acc.appendChild(boton("Borrar", "mal", async () => {
+      if (!confirm("¿Borrar esta licencia de la lista? Esa clave dejará de servir cuando la caja se conecte.")) return;
+      const { res, data } = await api("/borrar", { method: "POST", body: JSON.stringify({ clave: f.clave }) });
+      if (!res.ok) alert((data && data.error) || "No se pudo borrar.");
+      await cargar();
+    }));
     cuerpo.appendChild(tr);
   });
 }
 async function cargar() {
   const { res, data } = await api("/lista");
   filas = res.ok && Array.isArray(data) ? data : [];
-  pintar();
+  if (!res.ok) cuerpo.innerHTML = "<tr><td colspan='7'>" + ((data && data.error) || "No pude leer la lista.") + "</td></tr>";
+  else pintar();
 }
 document.getElementById("busca").addEventListener("input", pintar);
 document.getElementById("f").addEventListener("submit", async (e) => {
